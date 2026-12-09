@@ -1,217 +1,177 @@
-import pandas as pd
+"""Transform a parsed budget worksheet into standardized budget rows."""
+
 import re
-import os
 from pprint import pprint
 
+import pandas as pd
+
+_COST_CATEGORIES = (
+    "1. Finger Markers",
+    "2. Human resources and incentives",
+    "3. Training and Meetings",
+    "4. Supplies and Equipment",
+    "5. Transportation",
+    "6. Social mobilisation and communication",
+    "7. Vaccine Management",
+    "8. Other Operational Costs",
+    "9. PPE Operational Costs",
+)
+_CATEGORY_LETTERS = tuple("ABCDEFG")
+_LETTER_COST_CATEGORIES = dict(zip(_CATEGORY_LETTERS, _COST_CATEGORIES[1:8]))
 
 
 class PolioCleaner:
+    """Apply the campaign template's cleaning rules to a DataForm in place."""
+
     def __init__(self, sheet):
         self.sheet = sheet
         self.dataframes = []
-        # Moves Cost Category
 
     def column_1_fix(self, val):
+        """Map the first character of a budget code to its cost category."""
         first_char = str(val)[0]
         if first_char.isnumeric():
             try:
-                first_int = int(first_char)
-                if float(first_int) < 2:
-                    return "1. Finger Markers"
-                elif float(first_int) < 3:
-                    return "2. Human resources and incentives"
-                elif float(first_int) < 4:
-                    return "3. Training and Meetings"
-                elif float(first_int) < 5:
-                    return "4. Supplies and Equipment"
-                elif float(first_int) < 6:
-                    return "5. Transportation"
-                elif float(first_int) < 7:
-                    return "6. Social mobilisation and communication"
-                elif float(first_int) < 8:
-                    return "7. Vaccine Management" 
-                elif float(first_int) < 9:
-                    return "8. Other Operational Costs"
-                elif float(first_int) >= 9:
-                    return "9. PPE Operational Costs"
+                category_number = int(first_char)
             except (ValueError, TypeError, IndexError):
                 return val
-        else:
-            try:
-                if first_char == "A":
-                    return "2. Human resources and incentives"
-                elif first_char == "B":
-                    return "3. Training and Meetings"
-                elif first_char == "C":
-                    return "4. Supplies and Equipment"
-                elif first_char == "D":
-                    return "5. Transportation"
-                elif first_char == "E":
-                    return "6. Social mobilisation and communication"
-                elif first_char == "F":
-                    return "7. Vaccine Management" 
-                elif first_char == "G":
-                    return "8. Other Operational Costs"
-            except (ValueError, TypeError, IndexError):   
-                return val
 
-    # Function to check if the value is numeric or contains only a dash
+            # Both 0 and 1 map to Finger Markers.
+            return _COST_CATEGORIES[max(category_number, 1) - 1]
+
+        return _LETTER_COST_CATEGORIES.get(first_char)
+
     def is_valid(self, value):
+        """Check whether the value contains only digits and dashes."""
         if pd.isna(value):
             return False
-        # Convert to string for regex check
-        value_str = str(value)
-        return bool(re.match(r'^[\d-]+$', value_str))
+        return bool(re.match(r'^[\d-]+$', str(value)))
 
-    # Use extracted data to initalize 3 columns
     def add_columns(self):
-        temp_df = self.sheet.df
-        num_rows = temp_df.shape[0]
-        new_columns = {
+        """Prepend the five campaign metadata columns."""
+        budget_rows = self.sheet.df
+        num_rows = budget_rows.shape[0]
+        metadata = {
             'Campaign ID': [self.sheet.campaign_id] * num_rows,
             'Phase': [self.sheet.phase] * num_rows,
             'Country': [self.sheet.country] * num_rows,
             'State': [self.sheet.state] * num_rows,
-            'Round': [self.sheet.round_number] * num_rows
+            'Round': [self.sheet.round_number] * num_rows,
         }
-        columns_df = pd.DataFrame(new_columns)
-        # pprint(temp_df.iloc[:2])
-
-        # Concatenate the new DataFrame onto the beginning of the existing 'extracted' DataFrame
-        result_df = pd.concat([columns_df, temp_df], join='inner', axis=1, ignore_index=True)
+        metadata_df = pd.DataFrame(metadata)
+        result_df = pd.concat([metadata_df, budget_rows], join='inner', axis=1, ignore_index=True)
         pprint(result_df.iloc[:5])
         self.sheet.df = result_df
 
-   
-    
-    # Function to apply multiple checks and modify data accordingly
     def apply_checks_and_modify(self, row):
+        """Fill an empty quantity with a dash and decide whether to keep the row."""
         def is_empty(value):
-            if pd.isna(value) or value =="":
+            if pd.isna(value) or value == "":
                 return True
-        # Check if the third column is empty and the second column has any data
+
         if is_empty(row.iloc[2]) and not is_empty(row.iloc[1]):
             row.iloc[2] = '-'
-        # Keep the row unless both the second and third columns are empty
         return not (is_empty(row.iloc[1]) and is_empty(row.iloc[2]))
 
-
-    # Assign proper column labels
     def relabel_columns(self):
-        temp_df = self.sheet.df
-        new_labels = ["Campaign ID", "Phase", "Country",
-                    "State", "Round", "Cost Category", "Line Item",	
-                    "Quantity", "Unit Description", "Number of Days",
-                    "Cost/Unit", "Total Cost", "Currency",
-                    "Exchange Rate", "Total Costs (USD)"]
-        
-        # Check if the number of columns matches the number of new labels
-        if len(temp_df.columns) != len(new_labels):
+        """Assign the output column names in workbook order."""
+        df = self.sheet.df
+        new_labels = [
+            "Campaign ID",
+            "Phase",
+            "Country",
+            "State",
+            "Round",
+            "Cost Category",
+            "Line Item",
+            "Quantity",
+            "Unit Description",
+            "Number of Days",
+            "Cost/Unit",
+            "Total Cost",
+            "Currency",
+            "Exchange Rate",
+            "Total Costs (USD)",
+        ]
+        if len(df.columns) != len(new_labels):
             raise ValueError("The number of columns in the DataFrame does not match the number of new labels.")
-        
-        # Relabel the columns
-        temp_df.columns = new_labels
-        self.sheet.df = temp_df
 
+        df.columns = new_labels
+        self.sheet.df = df
 
     def fill_currency_columns(self):
+        """Populate the output with the current USD and exchange-rate defaults."""
+        self.sheet.df["Exchange Rate"] = 1
+        self.sheet.df['Currency'] = "USD"
 
-        #if int(self.sheet.exchange_rate) == 1:
-        if True:  #workaround FIX LATER
-            # sheet.currency = "USD"
-            self.sheet.df["Exchange Rate"] = 1
-            self.sheet.df['Currency'] = "USD"
-        else:
-            self.sheet.df["Exchange Rate"] = self.sheet.exchange_rate
-            self.sheet.currency = "???"
-
-
-        # accepts both str and int search_string
     def find_row_index(self, col_index, search_string):
-        search_string = str(search_string)  # Ensure everything is treated as a string for regex search
+        """Find the first index label in a column that matches the given regex."""
+        search_string = str(search_string)
         try:
-            condition = self.sheet.df.iloc[:, col_index].astype(str).str.contains(search_string, na=False, regex=True)
-            if condition.any():
-                return int(condition.idxmax())  # Cast to standard Python integer
-            else:
-                return None
+            column = self.sheet.df.iloc[:, col_index]
+            matches = column.astype(str).str.contains(search_string, na=False, regex=True)
+            if matches.any():
+                return int(matches.idxmax())
         except Exception as e:
             print(f"Error during search: {e}")
-            return None
-
+        return None
 
     def remove_category_row(self):
+        """Drop category headings identified by whole numbers or A through G."""
         pprint(self.sheet.df.iloc[:6])
-        char_list = ['A', 'B', 'C', 'D', 'E', 'F', 'G']
         try:
             column = self.sheet.df.iloc[:, 0]
-            # Use list comprehension to find indices of rows with whole numbers (Category rows)
             removal_indices = [
-                index for index, value in column.items() 
-                if isinstance(value, (int, float)) and value % 1 == 0 or value in char_list
-                ]
-            # Drop the rows with these indices from the dataframe
+                index
+                for index, value in column.items()
+                if (isinstance(value, (int, float)) and value % 1 == 0)
+                or value in _CATEGORY_LETTERS
+            ]
             pprint(f'dropping rows:  {removal_indices}')
             self.sheet.df.drop(index=removal_indices, inplace=True)
         except Exception as e:
-                print(f"Error during dropping rows: {e}")
-        
+            print(f"Error during dropping rows: {e}")
 
-
-    # Filters dataset in-place
     def extract_data(self):
-            # Extract data starting from cell A8, drop columns after 10
-            temp_df = self.sheet.df.iloc[7:] 
-            #temp_df = self.sheet.df.iloc[8:] 
-            temp_df = temp_df.iloc[:, :10]        
-            
-            print(temp_df.iloc[:0])
-            # Drop rows where column C has no value
-            self.sheet.df = temp_df.dropna(subset=[temp_df.columns[1]])
+        """Extract and filter the ten budget columns from worksheet row 9 onward."""
+        budget_rows = self.sheet.df.iloc[7:]
+        budget_rows = budget_rows.iloc[:, :10]
 
-            # Drop OG row 12 by index
-            removal_index = self.find_row_index(0, "Line")
-            removal_index_2 = self.find_row_index(0, "No")  #Tsha update
-            #self.sheet.df = self.sheet.df.drop([removal_index])
-            #self.sheet.df = self.sheet.df.drop([removal_index_2])
+        print(budget_rows.iloc[:0])
+        self.sheet.df = budget_rows.dropna(subset=[budget_rows.columns[1]])
 
-            self.remove_category_row()
+        # Retain the header lookups for their search diagnostics.
+        self.find_row_index(0, "Line")
+        self.find_row_index(0, "No")
+        self.remove_category_row()
 
-            # Replace values in column 1
-            self.sheet.df.iloc[:, 0] = self.sheet.df.iloc[:, 0].apply(self.column_1_fix)
-            temp_df = self.sheet.df
+        self.sheet.df.iloc[:, 0] = self.sheet.df.iloc[:, 0].apply(self.column_1_fix)
+        budget_rows = self.sheet.df
+        kept_rows = budget_rows[budget_rows.apply(self.apply_checks_and_modify, axis=1)]
+        self.sheet.df = kept_rows.reset_index(drop=True)
 
-            #pprint(self.sheet.df.iloc[:3])
-
-            # Drop rows where the third column has no value or invalid value
-            mod_df = temp_df[temp_df.apply(self.apply_checks_and_modify, axis=1)]
-
-            self.sheet.df = mod_df.reset_index(drop=True)
-        
     def remove_dashes(self):
-        # Define indices for the columns to clean
-        columns_to_clean = [7, 10]  # Indices for 'Quantity' and 'Cost/Unit'
+        """Replace dashes and missing quantities or unit costs with zero."""
+        columns_to_clean = [7, 10]  # Quantity and Cost/Unit
 
-        # Replace '-' with NaN to unify the types of missing values
         for index in columns_to_clean:
-            self.sheet.df.iloc[:, index] = self.sheet.df.iloc[:, index].replace('-', pd.NA)
-            
-        # Fill NaN values with 0 and correct data types
+            column = self.sheet.df.iloc[:, index]
+            self.sheet.df.iloc[:, index] = column.replace('-', pd.NA)
+
         for index in columns_to_clean:
-            self.sheet.df.iloc[:, index] = self.sheet.df.iloc[:, index].fillna(0).infer_objects()
+            column = self.sheet.df.iloc[:, index]
+            self.sheet.df.iloc[:, index] = column.fillna(0).infer_objects()
 
     def fix_days(self):
-        # Index for 'Number of Days'
+        """Fill missing days, dashes, and text zeroes with one."""
         days_index = 9
-        # Replace '-' and '0' with NaN
-        self.sheet.df.iloc[:, days_index] = self.sheet.df.iloc[:, days_index].replace(['-', '0'], pd.NA)
-        # Fill NaN values with 1
-        self.sheet.df.iloc[:, days_index] = self.sheet.df.iloc[:, days_index].fillna(1).infer_objects()
+        column = self.sheet.df.iloc[:, days_index]
+        self.sheet.df.iloc[:, days_index] = column.replace(['-', '0'], pd.NA)
+        column = self.sheet.df.iloc[:, days_index]
+        self.sheet.df.iloc[:, days_index] = column.fillna(1).infer_objects()
 
-
-
-    # Main process loop
     def clean(self):
+        """Run the full worksheet cleaning sequence."""
         self.extract_data()
         pprint(self.sheet.df.iloc[:4])
         self.add_columns()
@@ -219,5 +179,3 @@ class PolioCleaner:
         self.fill_currency_columns()
         self.remove_dashes()
         self.fix_days()
-
-
